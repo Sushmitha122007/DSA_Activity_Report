@@ -1,204 +1,82 @@
-/*
- * Fully (double) inorder threaded binary search tree with a header node.
- * Inorder traversal WITHOUT recursion and WITHOUT a stack.
- * Target: low-power IoT environmental monitoring node.
- */
 #include <stdio.h>
 #include <stdlib.h>
-#include <stdbool.h>
-
-typedef struct Node {
-    int data;
-    struct Node *left;
-    struct Node *right;
-    bool lthread; /* true -> 'left' is a thread (inorder predecessor) */
-    bool rthread; /* true -> 'right' is a thread (inorder successor) */
-} Node;
-
-/* node creation */
-static Node *createNode(int key)
-{
-    Node *n = (Node *)malloc(sizeof(Node));
-    if (n == NULL) {
-        fprintf(stderr, "Out of memory\n");
-        exit(EXIT_FAILURE);
+#define SIZE 10
+#define EMPTY -1
+ 
+typedef struct Node { int key; struct Node *next; } Node;
+ 
+int hash(int key) { return key % SIZE; }
+ 
+int insertProbe(int t[], int key) {
+    for (int i = 0; i < SIZE; i++) {
+        int p = (hash(key) + i) % SIZE;
+        if (t[p] == EMPTY) { t[p] = key; return 1; }
     }
-    n->data = key;
-    n->left = NULL;
-    n->lthread = true;
-    n->right = NULL;
-    n->rthread = true;
-    return n;
+    return 0;                       /* table full */
 }
-
-/* The header (dummy) node makes every thread point somewhere valid. */
-static Node *createHeader(void)
-{
-    Node *h = createNode(-1);
-    h->left = h;
-    h->lthread = true; /* empty tree: left points to itself */
-    h->right = h;
-    h->rthread = false;
-    return h;
-}
-
-/* insertion (keeps the threads correct) */
-static void insert(Node *head, int key)
-{
-    Node *n = createNode(key);
-
-    /* tree is empty */
-    if (head->lthread) {
-        n->left = head;
-        n->right = head;
-        head->left = n;
-        head->lthread = false;
-        return;
+ 
+int searchProbe(int t[], int key, int *probes) {
+    *probes = 0;
+    for (int i = 0; i < SIZE; i++) {
+        int p = (hash(key) + i) % SIZE;
+        (*probes)++;
+        if (t[p] == key) return p;
+        if (t[p] == EMPTY) break;
     }
-
-    Node *cur = head->left; /* start at the root */
-    for (;;) {
-        if (key < cur->data) {
-            if (cur->lthread) {
-                /* free slot on the left */
-                n->left = cur->left;   /* inherit predecessor thread */
-                n->right = cur;        /* successor is the parent */
-                cur->left = n;
-                cur->lthread = false;
-                return;
-            }
-            cur = cur->left;
-        } else {
-            if (cur->rthread) {
-                /* free slot on the right */
-                n->right = cur->right; /* inherit successor thread */
-                n->left = cur;         /* predecessor is the parent */
-                cur->right = n;
-                cur->rthread = false;
-                return;
-            }
-            cur = cur->right;
-        }
+    return -1;
+}
+ 
+void insertChain(Node *t[], int key) {
+    Node *n = malloc(sizeof *n);
+    if (!n) exit(1);
+    n->key = key;
+    n->next = NULL;
+    Node **link = &t[hash(key)];
+    while (*link) link = &(*link)->next;   /* append at tail */
+    *link = n;
+}
+ 
+int searchChain(Node *t[], int key, int *probes) {
+    *probes = 0;
+    for (Node *n = t[hash(key)]; n; n = n->next) {
+        (*probes)++;
+        if (n->key == key) return 1;
     }
+    return 0;
 }
-
-/* (b) inorder successor */
-static Node *inorderSuccessor(const Node *p, int *hops)
-{
-    Node *s = p->right;
-    if (hops) (*hops)++;
-    if (p->rthread)
-        return s; /* case 1: follow the thread */
-
-    /* case 2: leftmost of right subtree */
-    while (!s->lthread) {
-        s = s->left;
-        if (hops) (*hops)++;
-    }
-    return s;
-}
-
-static Node *firstNode(const Node *head)
-{
-    Node *s = head->left; /* leftmost node = smallest key */
-    if (head->lthread) return (Node *)head; /* empty tree */
-    while (!s->lthread) s = s->left;
-    return s;
-}
-
-/* traversal: no recursion, no stack */
-static void inorderTraversal(const Node *head)
-{
-    int hops = 0, visited = 0;
-    printf("Inorder (threaded): ");
-    for (Node *p = firstNode(head); p != head; p = inorderSuccessor(p, &hops)) {
-        printf("%d ", p->data);
-        visited++;
-    }
-    printf("\nNodes visited = %d, pointer hops = %d, extra stack used = 0 bytes\n",
-           visited, hops);
-}
-
-/* display of the thread links */
-static const char *label(const Node *head, const Node *p, char *buf)
-{
-    if (p == head) return "HEAD";
-    sprintf(buf, "%d", p->data);
-    return buf;
-}
-
-static void showLinks(const Node *head)
-{
-    char a[16], b[16];
-    printf("\n%-6s %-9s %-7s %-9s %-7s\n", "Node", "Left", "Type", "Right", "Type");
-    printf("----------------------------------------\n");
-    int threads = 0;
-    for (const Node *p = firstNode(head); p != head; p = inorderSuccessor(p, NULL)) {
-        printf("%-6d %-9s %-7s %-9s %-7s\n",
-               p->data,
-               label(head, p->left, a), p->lthread ? "thread" : "child",
-               label(head, p->right, b), p->rthread ? "thread" : "child");
-        threads += p->lthread + p->rthread;
-    }
-    printf("\nNULL pointers in an ordinary BST of 6 nodes : 7 (n + 1)\n");
-    printf("NULL pointers after threading (with header) : 0\n");
-    printf("Pointers reused as threads                   : %d\n", threads);
-}
-
-/* iterative free using threads */
-static void freeTree(Node *head)
-{
-    Node *p = firstNode(head);
-    while (p != head) {
-        Node *next = inorderSuccessor(p, NULL);
-        free(p);
-        p = next;
-    }
-    free(head);
-}
-
-/* iterative BST search */
-static Node *find(const Node *head, int key)
-{
-    if (head->lthread) return NULL;
-    Node *cur = head->left;
-    for (;;) {
-        if (key == cur->data) return cur;
-        if (key < cur->data) {
-            if (cur->lthread) return NULL;
-            cur = cur->left;
-        } else {
-            if (cur->rthread) return NULL;
-            cur = cur->right;
-        }
-    }
-}
-
-int main(void)
-{
-    int sensorIds[] = {40, 20, 50, 10, 30, 60}; /* insertion order -> root 40 */
-    int n = (int)(sizeof sensorIds / sizeof sensorIds[0]);
-    Node *head = createHeader();
-
-    for (int i = 0; i < n; i++)
-        insert(head, sensorIds[i]);
-
-    printf("Root of tree: %d\n", head->left->data);
-    showLinks(head);
-
-    printf("\nInorder successor queries:\n");
+ 
+int main(void) {
+    int keys[] = {112, 25, 37, 48, 59, 62, 73, 81};
+    int n = sizeof keys / sizeof keys[0];
+    int probeTable[SIZE], key, probes;
+    Node *chainTable[SIZE] = {NULL};
+ 
+    for (int i = 0; i < SIZE; i++) probeTable[i] = EMPTY;
     for (int i = 0; i < n; i++) {
-        int key = (i + 1) * 10;
-        Node *p = find(head, key);
-        Node *s = inorderSuccessor(p, NULL);
-        if (s == head)
-            printf("  successor(%d) = none (last node, thread -> HEAD)\n", key);
-        else
-            printf("  successor(%d) = %d\n", key, s->data);
+        insertProbe(probeTable, keys[i]);
+        insertChain(chainTable, keys[i]);
     }
-    printf("\n");
-
-    inorderTraversal(head);
-    freeTree(head);
+ 
+    printf("Index  Linear probing  Chaining\n");
+    for (int i = 0; i < SIZE; i++) {
+        if (probeTable[i] == EMPTY) printf("%3d    %-14s  ", i, "-");
+        else printf("%3d    %-14d  ", i, probeTable[i]);
+        for (Node *p = chainTable[i]; p; p = p->next) printf("%d -> ", p->key);
+        printf("NULL\n");
+    }
+    printf("Load factor = %.2f\n", (double)n / SIZE);
+ 
+    printf("Enter consumer number to verify: ");
+    if (scanf("%d", &key) != 1 || key < 0) return 1;
+ 
+    int pos = searchProbe(probeTable, key, &probes);
+    if (pos >= 0) printf("\nLinear probing: found at index %d, probes = %d\n", pos, probes);
+    else printf("\nLinear probing: not found, probes = %d\n", probes);
+ 
+    int found = searchChain(chainTable, key, &probes);
+    printf("Chaining: %s, probes = %d\n", found ? "found" : "not found", probes);
+ 
+    for (int i = 0; i < SIZE; i++)
+        while (chainTable[i]) { Node *p = chainTable[i]; chainTable[i] = p->next; free(p); }
     return 0;
 }
